@@ -1,0 +1,23 @@
+# R
+.RData
+.Rhistory
+.Ruserdata
+*.Rproj.user/
+.Rproj.user
+
+# IDE / editor
+.idea/
+*.sublime-*
+
+# Package: ignore didbounds (maintained separately or installed from source)
+/didbounds/
+
+# 01-analysis: data (simulated and real - do not version)
+01-analysis/_data/
+
+# 00-simulations: simulation output (large/generated)
+00-simulations/_output/
+
+# OS
+.DS_Store
+Thumbs.db
