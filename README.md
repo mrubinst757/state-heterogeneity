@@ -23,7 +23,7 @@ The **00-simulations** folder holds simulation studies for individual treatment 
 The **01-analysis** folder contains the empirical analysis pipeline: data preparation, state-level DiD estimation, and bounds for state-specific effects.
 
 - **R/data-proc-funs.R** — Data loading, state-year aggregation, and construction of analysis variables (treatment indicators, outcomes, lags).
-- **R/bound-funs.R** — State-level DiD estimates (OLS and TWFE), bound calculations (max_abs / max_diff), and plotting/aggregation helpers.
+- **R/bound-funs.R** — Helpers built on the `itebounds` package: descriptive and ATE tables, a wrapper running all bound specifications, plotting, and aggregation.
 - **00-process-data.R** — Builds analysis datasets from raw inputs and writes processed (and optionally synthetic) data to `_data/`.
 - **01-analyze-data.R** — Runs the main analysis: state tables, ATE-style estimates, ITE bounds, bound plots, and summary statistics.
 - **_data/** — Processed and synthetic datasets (see note below).

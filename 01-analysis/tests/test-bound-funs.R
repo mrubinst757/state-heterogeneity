@@ -56,21 +56,6 @@ create_test_analysis_data <- function(n_states = 12, n_years = 5) {
     )
 }
 
-create_test_model_df <- function(num_yrs = 1) {
-  expand_grid(
-    state = paste0("ST", 1:5),
-    year = c((2014-num_yrs):2014),
-    dataset = c("full", "mp00"),
-  ) %>%
-    mutate(
-      estimate = rnorm(n(), 0, 0.1),
-      post = if_else(year == 2014, 1, 0)
-    ) %>%
-    group_by(state) %>%
-    mutate(aca = rbinom(1, 1, 0.5)) %>%
-    ungroup()
-}
-
 # ==============================================================================
 # Test suite for insert_into_list
 # ==============================================================================
@@ -168,271 +153,46 @@ test_that("create_state_table filters to correct years", {
   expect_true(nrow(result_data) <= nrow(test_data))
 })
 
-# ==============================================================================
-# Test suite for state_estimates
-# ==============================================================================
-test_that("state_estimates returns data frame with OLS method", {
-  test_data <- create_test_analysis_data() %>%
-    group_by(state) %>%
-    mutate(
-      Y = hv_num_p100k,
-      lY = lag(Y),
-      dY = Y - lY
-    ) %>%
-    filter(!is.na(lY)) %>%
-    ungroup()
-
-  result <- state_estimates(test_data, method = "ols")
-
-  expect_s3_class(result, "data.frame")
-  expect_true(nrow(result) > 0)
-  expect_true("state" %in% names(result))
-  expect_true("year" %in% names(result))
-  expect_true("estimate" %in% names(result))
-})
-
-test_that("state_estimates returns data frame with TWFE method", {
-  test_data <- create_test_analysis_data(n_states = 12, n_years  = 5) %>%
-    group_by(state) %>%
-    mutate(
-      Y = hv_num_p100k,
-      lY = lag(Y),
-      dY = Y - lY
-    ) %>%
-    filter(!is.na(lY)) %>%
-    ungroup()
-
-  result <- state_estimates(test_data, method = "twfe")
-
-  expect_s3_class(result, "data.frame")
-  expect_true(nrow(result) > 0)
-  expect_true("state" %in% names(result))
-  expect_true("year" %in% names(result))
-  expect_true("estimate" %in% names(result))
-})
-
-test_that("state_estimates handles method argument correctly", {
-  test_data <- create_test_analysis_data() %>%
-    group_by(state) %>%
-    mutate(
-      Y = hv_num_p100k,
-      lY = lag(Y),
-      dY = Y - lY
-    ) %>%
-    filter(!is.na(lY)) %>%
-    ungroup()
-
-  # Should work with partial matching
-  result1 <- state_estimates(test_data, method = "o")
-  result2 <- state_estimates(test_data, method = "t")
-
-  expect_s3_class(result1, "data.frame")
-  expect_s3_class(result2, "data.frame")
-})
 
 # ==============================================================================
-# Test suite for calculate_bounds
+# Test suite for the itebounds-based bound functions
 # ==============================================================================
-test_that("calculate_bounds returns data frame with correct columns", {
-  test_data <- create_test_model_df(num_yrs = 3)
+make_bounds_data <- function() {
+  create_test_analysis_data(n_states = 20, n_years = 6) %>%
+    mutate(Y = hv_num_p100k)
+}
 
-  result <- calculate_bounds(test_data, method = "ols", cdelta_method = "max_abs",
-                             M_treat = 2, M_control = 2)
-
-  expect_s3_class(result, "data.frame")
-  expect_true("lb" %in% names(result))
-  expect_true("ub" %in% names(result))
-  expect_true("M" %in% names(result))
-  expect_true("cdelta" %in% names(result))
+test_that("bound_specs defines the four specifications", {
+  specs <- bound_specs()
+  expect_equal(nrow(specs), 4)
+  expect_setequal(specs$estimator, c("fd", "twfe"))
+  expect_setequal(specs$norm, c("max", "max_diff"))
 })
 
-test_that("calculate_bounds handles different cdelta_methods", {
-  test_data <- create_test_model_df(num_yrs = 3)
-
-  result_abs <- calculate_bounds(test_data, method = "ols", cdelta_method = "max_abs",
-                                 M_treat = 2, M_control = 2)
-
-  result_diff <- calculate_bounds(test_data, method = "ols", cdelta_method = "max_diff",
-                                  M_treat = 2, M_control = 2)
-
-  expect_s3_class(result_abs, "data.frame")
-  expect_s3_class(result_diff, "data.frame")
-  expect_true(nrow(result_abs) > 0)
-  expect_true(nrow(result_diff) > 0)
+test_that("run_all_bounds returns one itebounds object per spec and dataset", {
+  dl <- list(full = make_bounds_data())
+  res <- run_all_bounds(dl, weights = NULL, z = c(1, 2), pre_period_end = 2013)
+  expect_type(res, "list")
+  expect_setequal(names(res), paste0(bound_specs()$spec, ".full"))
+  df <- bounds_to_df(res$fd_max.full)
+  expect_true(all(c("state", "aca", "M", "estimate", "lb", "ub", "sign") %in% names(df)))
+  expect_true(all(df$lb <= df$ub))
 })
 
-test_that("calculate_bounds handles multiple M values", {
-  test_data <- create_test_model_df()
-
-  result <- calculate_bounds(test_data, method = "ols", cdelta_method = "max_abs",
-                             M_treat = c(1, 1.5, 2), M_control = c(1, 1.5, 2))
-
-  expect_s3_class(result, "data.frame")
-  expect_true(all(c(1, 1.5, 2) %in% result$M))
+test_that("bound_plot returns a ggplot object", {
+  dl <- list(full = make_bounds_data())
+  res <- run_all_bounds(dl, z = c(1, 2))
+  expect_s3_class(bound_plot(res$fd_max.full), "ggplot")
+  expect_s3_class(bound_plot_ahsr(res$fd_max.full), "ggplot")
 })
 
-test_that("calculate_bounds calculates bounds correctly", {
-  test_data <- create_test_model_df() %>%
-    mutate(estimate = 0.1)  # Fixed estimate for testing
-
-  result <- calculate_bounds(test_data, method = "ols", cdelta_method = "max_abs",
-                             M_treat = 2, M_control = 2)
-
-  # Bounds should be estimate +/- M * cdelta
-  expect_true(all(result$lb <= result$ub))
-})
-
-# ==============================================================================
-# Test suite for calculate_all_bounds
-# ==============================================================================
-test_that("calculate_all_bounds returns list with correct structure", {
-  test_data <- create_test_analysis_data() %>%
-    group_by(state) %>%
-    mutate(
-      Y = hv_num_p100k,
-      lY = lag(Y),
-      dY = Y - lY
-    ) %>%
-    filter(!is.na(lY)) %>%
-    ungroup() %>%
-    mutate(post = if_else(year == max(year), 1, 0))
-
-  data_list <- generate_data_list(test_data)
-
-  # Use smaller dataset for faster testing
-  data_list_small <- list(
-    full = data_list$full# %>% filter(state %in% paste0("ST", 1:5))
-  )
-
-  result <- calculate_all_bounds(data_list_small)
-
-  expect_type(result, "list")
-  expect_equal(names(result), c("ols_bounds_diff", "ols_bounds_abs",
-                                 "twfe_bounds_diff", "twfe_bounds_abs"))
-  expect_true(all(sapply(result, is.data.frame)))
-})
-
-# ==============================================================================
-# Test suite for bound_plot
-# ==============================================================================
-test_that("bound_plot returns ggplot object", {
-  # Create test data with proper structure: each state needs multiple M values
-  test_data <- expand_grid(
-    state = paste0("ST", 1:5),
-    year = 2014,
-    dataset = "full",
-    M = c(1, 1.5, 2)
-  ) %>%
-    mutate(
-      estimate = rnorm(n(), 0, 0.1),
-      lb = estimate - 0.1,
-      ub = estimate + 0.1,
-    ) %>%
-    group_by(state) %>%
-    mutate(aca = rbinom(1, 1, 0.5)) %>%
-    ungroup()
-
-  result <- bound_plot(test_data, "aca", c("1" = "Expansion", "0" = "Non-expansion"))
-
-  expect_s3_class(result, "ggplot")
-})
-
-test_that("bound_plot handles different facet variables", {
-  # Create test data with proper structure: each state needs multiple M values
-  test_data <- expand_grid(
-    state = paste0("ST", 1:5),
-    year = 2014,
-    dataset = "full",
-    M = c(1, 1.5, 2)
-  ) %>%
-    mutate(
-      estimate = rnorm(n(), 0, 0.1),
-      lb = estimate - 0.1,
-      ub = estimate + 0.1,
-    ) %>%
-    group_by(state) %>%
-    mutate(aca = rbinom(1, 1, 0.5),
-           rural = rbinom(1, 1, 0.5)) %>%
-    ungroup()
-
-  result1 <- bound_plot(test_data, "aca", c("1" = "Expansion", "0" = "Non-expansion"))
-  result2 <- bound_plot(test_data, "rural", c("1" = "Rural", "0" = "Urban"))
-
-  expect_s3_class(result1, "ggplot")
-  expect_s3_class(result2, "ggplot")
-})
-
-# ==============================================================================
-# Test suite for aggregate_statistics
-# ==============================================================================
-test_that("aggregate_statistics returns data frame or kable", {
-  # Create mock bound list structure
-  test_bounds <- list(
-    ols_bounds_diff = create_test_model_df() %>%
-      mutate(M = rep(c(1, 1.5, 2), length.out = n()),
-             lb = estimate - 0.01, ub = estimate + 0.01),
-    ols_bounds_abs = create_test_model_df() %>%
-      mutate(M = rep(c(1, 1.5, 2), length.out = n()),
-             lb = estimate - 0.01, ub = estimate + 0.01),
-    twfe_bounds_diff = create_test_model_df() %>%
-      mutate(M = rep(c(1, 1.5, 2), length.out = n()),
-             lb = estimate - 0.01, ub = estimate + 0.01),
-    twfe_bounds_abs = create_test_model_df() %>%
-      mutate(M = rep(c(1, 1.5, 2), length.out = n()),
-             lb = estimate - 0.01, ub = estimate + 0.01)
-  ) %>%
-    map(~filter(.x, dataset == "full"))
-
-  result_df <- aggregate_statistics(test_bounds, m_value = 2, latex = FALSE)
-  result_kable <- aggregate_statistics(test_bounds, m_value = 2, latex = TRUE)
-
-  expect_s3_class(result_df, "data.frame")
-  expect_s3_class(result_kable, "knitr_kable")
-})
-
-test_that("aggregate_statistics calculates positive/negative counts", {
-  test_bounds <- list(
-    ols_bounds_diff = tibble(
-      state = rep(c("ST1", "ST2"), each = 6),
-      year = rep(c(2013, 2014), 6),
-      dataset = "full",
-      M = rep(c(1, 1.5, 2), 4),
-      lb = c(rep(-0.2, 3), rep(0.1, 3), rep(-0.2, 3), rep(0.1, 3)),
-      ub = c(rep(-0.1, 3), rep(0.2, 3), rep(-0.1, 3), rep(0.2, 3))
-    ),
-    ols_bounds_abs = tibble(
-      state = rep(c("ST1", "ST2"), each = 6),
-      year = rep(c(2013, 2014), 6),
-      dataset = "full",
-      M = rep(c(1, 1.5, 2), 4),
-      lb = c(rep(-0.2, 3), rep(0.1, 3), rep(-0.2, 3), rep(0.1, 3)),
-      ub = c(rep(-0.1, 3), rep(0.2, 3), rep(-0.1, 3), rep(0.2, 3))
-    ),
-    twfe_bounds_diff = tibble(
-      state = rep(c("ST1", "ST2"), each = 6),
-      year = rep(c(2013, 2014), 6),
-      dataset = "full",
-      M = rep(c(1, 1.5, 2), 4),
-      lb = c(rep(-0.2, 3), rep(0.1, 3), rep(-0.2, 3), rep(0.1, 3)),
-      ub = c(rep(-0.1, 3), rep(0.2, 3), rep(-0.1, 3), rep(0.2, 3))
-    ),
-    twfe_bounds_abs = tibble(
-      state = rep(c("ST1", "ST2"), each = 6),
-      year = rep(c(2013, 2014), 6),
-      dataset = "full",
-      M = rep(c(1, 1.5, 2), 4),
-      lb = c(rep(-0.2, 3), rep(0.1, 3), rep(-0.2, 3), rep(0.1, 3)),
-      ub = c(rep(-0.1, 3), rep(0.2, 3), rep(-0.1, 3), rep(0.2, 3))
-    )
-  )
-
-  result <- aggregate_statistics(test_bounds, latex = FALSE)
-
-  expect_s3_class(result, "data.frame")
-  if (nrow(result) > 0) {
-    expect_true("Negative" %in% names(result))
-    expect_true("Positive" %in% names(result))
-  }
+test_that("aggregate_statistics counts positive and negative bounds", {
+  dl <- list(full = make_bounds_data())
+  res <- run_all_bounds(dl, z = c(1, 2))
+  stats <- aggregate_statistics(res, latex = FALSE)
+  expect_s3_class(stats, "data.frame")
+  expect_true(all(c("State", "Negative", "Positive") %in% names(stats)))
+  expect_true(all(stats$Negative + stats$Positive > 0))
 })
 
 # ==============================================================================
@@ -466,36 +226,5 @@ test_that("generate_ate_estimates handles cutoff parameter", {
   expect_s3_class(result_high, "data.frame")
 })
 
-# Integration test
-test_that("Functions work together correctly", {
-  test_data <- create_test_analysis_data() %>%
-    group_by(state) %>%
-    mutate(
-      Y = hv_num_p100k,
-      lY = lag(Y),
-      dY = Y - lY,
-      aca = if_else(year >= 2014 & aca_ever == 1, 1, 0)
-    ) %>%
-    filter(!is.na(lY)) %>%
-    ungroup() %>%
-    mutate(post = if_else(year == max(year), 1, 0))
-
-  # Generate data list
-  data_list <- generate_data_list(test_data)
-  expect_type(data_list, "list")
-
-  # Calculate bounds (using small subset for speed)
-  data_list_small <- list(full = data_list$full)
-  bounds <- calculate_all_bounds(data_list_small)
-  expect_type(bounds, "list")
-
-  # Aggregate statistics
-  if (all(sapply(bounds, nrow) > 0)) {
-    stats <- aggregate_statistics(bounds, latex = FALSE)
-    expect_s3_class(stats, "data.frame")
-  }
-})
-
-# Run all tests
-# To run these tests, use: testthat::test_file("tests/test-bound-funs.R")
-# Or in RStudio: Run Tests button
+# To run these tests from the repository root:
+#   testthat::with_reporter('summary', source('01-analysis/tests/test-bound-funs.R'))

@@ -1,26 +1,39 @@
+# ==============================================================================
+# bound-funs.R
+# ==============================================================================
+# Helper functions for the application, rebuilt on top of the `itebounds`
+# package. The bound calculations themselves (comparison-group estimates,
+# placebo errors, sensitivity parameters) are done by itebounds::did_bounds();
+# this file only contains
+#   * the descriptive table and the conventional (TWFE) ATE/CATE table, which
+#     are unrelated to the bounds and are carried over unchanged,
+#   * a thin wrapper that runs all specifications of the paper, and
+#   * the plotting / aggregation code, working on did_bounds() output.
+#
+# Correspondence with the earlier implementation (replaced; see git history):
+#   state_estimates("ols") + calculate_bounds("max_abs")  -> estimator = "fd",   norm = "max"
+#   state_estimates("ols") + calculate_bounds("max_diff") -> estimator = "fd",   norm = "max_diff"
+#   state_estimates("twfe") + calculate_bounds("max_abs") -> estimator = "twfe", norm = "max"
+#   state_estimates("twfe") + calculate_bounds("max_diff")-> estimator = "twfe", norm = "max_diff"
+#   weight_by_population = TRUE                           -> weights = "population"
+# (verified to agree to machine precision with the earlier implementation)
+# ==============================================================================
+
 library(dplyr)
 library(tidyr)
 library(purrr)
-library(magrittr)
-library(lubridate)
-library(broom)
-library(fixest)
 library(ggplot2)
-library(stringr)
+library(fixest)
+library(itebounds)
+
+# ------------------------------------------------------------------------------
+# Descriptive table and conventional estimates (unchanged)
+# ------------------------------------------------------------------------------
 
 #' Create State Table
 #'
-#' Creates a LaTeX-formatted table showing state characteristics including
-#' Medicaid expansion status, mandatory PDMP status, and rural indicators.
-#'
-#' @param analysis_data A data frame containing analysis data with columns:
-#'   year, group, state, and the rural indicator variable.
-#' @param rural_ind Character string specifying the name of the rural indicator
-#'   variable in analysis_data.
-#'
-#' @return A kable object formatted for LaTeX output showing state characteristics
-#'   including Medicaid expansion status, mandatory PDMP status (2013 and 2014),
-#'   rural indicator, and state names.
+#' LaTeX table of state characteristics: Medicaid expansion, mandatory PDMP
+#' status (2013 and 2014), rural indicator, and the states in each cell.
 create_state_table <- function(analysis_data, rural_ind) {
   analysis_data %>%
     filter(year %in% c(2013, 2014)) %>%
@@ -36,65 +49,26 @@ create_state_table <- function(analysis_data, rural_ind) {
     kableExtra::kable(format = "latex", booktabs = TRUE)
 }
 
-#' Insert Elements into List at Specified Positions
-#'
-#' Inserts elements into a list at specified positions, shifting existing
-#' elements as needed. Useful for inserting NA values at specific indices
-#' when some data subsets are filtered out.
-#'
-#' @param lst A list into which elements will be inserted.
-#' @param elems A list of elements to insert (must have same length as positions).
-#' @param positions Integer vector specifying positions where elements should
-#'   be inserted (must be between 1 and length(lst) + length(elems)).
-#'
-#' @return A new list with elements inserted at the specified positions.
+#' Insert elements into a list at given positions (used for NA placeholders)
 insert_into_list <- function(lst, elems, positions) {
   stopifnot(length(elems) == length(positions))
-  n_old <- length(lst)
-  n_new <- n_old + length(elems)
-
-  # check range
+  n_new <- length(lst) + length(elems)
   if (any(positions < 1 | positions > n_new)) {
     stop("Positions must be between 1 and length(lst) + length(elems)")
   }
-
-  # prepare index map
   ord <- order(positions)
   positions <- positions[ord]
   elems <- elems[ord]
-
   result <- vector("list", n_new)
-
-  # which indices are reserved for new elements
-  new_locs <- positions
-  old_locs <- setdiff(seq_len(n_new), new_locs)
-
-  result[new_locs] <- elems
-  result[old_locs] <- lst
-
+  result[positions] <- elems
+  result[setdiff(seq_len(n_new), positions)] <- lst
   result
 }
 
-#' Generate Average Treatment Effect (ATE) Estimates
+#' Average and conditional (TWFE) effect estimates
 #'
-#' Calculates ATE estimates using fixed effects regression models across
-#' multiple data subsets defined by rural status and mandatory PDMP status.
-#' Estimates are computed using fixest::feols with state and year fixed effects.
-#'
-#' @param analysis_data A data frame containing analysis data with columns:
-#'   state, year, aca_ever, mp11, mp01, and the outcome variable.
-#' @param rural_var Character string specifying the name of the rural indicator
-#'   variable in analysis_data.
-#' @param outcome Character string specifying the name of the outcome variable
-#'   to use in the regression model.
-#' @param cutoff Numeric threshold for minimum number of treated and control
-#'   units required to estimate a model (default: 0).
-#' @param latex Logical indicating whether to format output as LaTeX table
-#'   (default: TRUE).
-#'
-#' @return A tibble or kable object containing ATE estimates, standard errors,
-#'   and confidence intervals for multiple estimands stratified by rural status
-#'   and PDMP status.
+#' Two-way fixed-effects estimates of the ATE and of CATEs stratified by rural
+#' status and mandatory-PDMP status, with state-clustered standard errors.
 generate_ate_estimates <- function(analysis_data, rural_var, outcome, cutoff = 0, latex = TRUE) {
   analysis_data = analysis_data %>%
     rename(rural_ind = !!sym(rural_var))
@@ -105,35 +79,28 @@ generate_ate_estimates <- function(analysis_data, rural_var, outcome, cutoff = 0
   data_mp00.r1 = filter(analysis_data, mp11 == 0 & mp01 == 0 & rural_ind == 1)
   data_mp00.r0 = filter(analysis_data, mp11 == 0 & mp01 == 0 & rural_ind == 0)
   data_mp11 = filter(analysis_data, mp11 == 1 & mp01 == 0) # MP >= 2013
-  data_mp11.r1 = filter(analysis_data, mp11 == 1 & mp01 == 0 & rural_ind == 1) # MP >= 2013
-  data_mp11.r0 = filter(analysis_data, mp11 == 1 & mp01 == 0 & rural_ind == 0) # MP >= 2013
+  data_mp11.r1 = filter(analysis_data, mp11 == 1 & mp01 == 0 & rural_ind == 1)
+  data_mp11.r0 = filter(analysis_data, mp11 == 1 & mp01 == 0 & rural_ind == 0)
   data_mp01 = filter(analysis_data, mp11 == 0 & mp01 == 1) # MP >= 2014
-  data_mp01.r1 = filter(analysis_data, mp11 == 0 & mp01 == 1 & rural_ind == 1) # MP >= 2014
-  data_mp01.r0 = filter(analysis_data, mp11 == 0 & mp01 == 1 & rural_ind == 0) # MP >= 2014
+  data_mp01.r1 = filter(analysis_data, mp11 == 0 & mp01 == 1 & rural_ind == 1)
+  data_mp01.r0 = filter(analysis_data, mp11 == 0 & mp01 == 1 & rural_ind == 0)
 
   data_list = list(analysis_data, analysis_data.r0, analysis_data.r1,
                    data_mp00, data_mp00.r0, data_mp00.r1,
                    data_mp11, data_mp11.r0, data_mp11.r1,
                    data_mp01, data_mp01.r0, data_mp01.r1)
 
-  num_tx = map_dbl(data_list,
-                   ~nrow(filter(.x, aca_ever == 1, year == 2014)))
-  num_ct = map_dbl(data_list,
-                   ~nrow(filter(.x, aca_ever == 0, year == 2014)))
+  num_tx = map_dbl(data_list, ~nrow(filter(.x, aca_ever == 1, year == 2014)))
+  num_ct = map_dbl(data_list, ~nrow(filter(.x, aca_ever == 0, year == 2014)))
 
   data_list_final = data_list[num_tx > cutoff & num_ct > cutoff]
-
   na_indices = grep(TRUE, (num_tx <= cutoff | num_ct <= cutoff))
 
   formula = paste0(outcome, "~ aca | state + year")
-
-  mods = map(data_list_final, ~fixest::feols(as.formula(formula),
-                                      .x,
-                                      cluster = "state"))
+  mods = map(data_list_final, ~fixest::feols(as.formula(formula), .x, cluster = "state"))
 
   estimates = map(mods, coef)
   se_ests   = map(mods, ~sqrt(vcov(.x)))
-
   estimates = unlist(insert_into_list(estimates, rep(list(NA), length(na_indices)), na_indices))
   se_ests   = unlist(insert_into_list(se_ests, rep(list(NA), length(na_indices)), na_indices))
 
@@ -164,207 +131,82 @@ generate_ate_estimates <- function(analysis_data, rural_var, outcome, cutoff = 0
     mutate(across(any_of(c("Std Error", "Lower 95% CI", "Upper 95% CI")),
                   ~ case_when(.data[["Std Error"]] == 0 ~ NA_real_,
                               TRUE ~ .)))
-  if(latex) res = kableExtra::kable(res, format = "latex", booktabs = TRUE)
+  if (latex) res = kableExtra::kable(res, format = "latex", booktabs = TRUE)
   res
 }
 
-# ===================================
-# 4. Model running with multiple specs
-# ===================================
+# ------------------------------------------------------------------------------
+# State-specific bounds (itebounds)
+# ------------------------------------------------------------------------------
 
-#' Calculate State-Specific Treatment Effect Estimates
-#'
-#' Estimates treatment effects for each state using either OLS or two-way
-#' fixed effects (TWFE) methods. For each state, compares it against all
-#' states with opposite treatment status.
-#'
-#' @param data A data frame containing state-level panel data with columns:
-#'   state, year, aca_ever, dY, Y, and rural indicator variables.
-#' @param method Character string specifying estimation method: "ols" for
-#'   year-by-year OLS regression on change outcomes, or "twfe" for two-way
-#'   fixed effects regression (default: "ols").
-#'
-#' @return A tibble containing state-specific treatment effect estimates with
-#'   columns: state, year, estimate, aca (treatment indicator), and covariates
-#'   (rural indicators, cme_ever, mp_ever, mp).
-state_estimates <- function(data,
-                            method = c("ols", "twfe")) {
-
-  method <- match.arg(method)
-
-  treat_states    <- unique(data$state[data$aca_ever == 1])
-  control_states  <- unique(data$state[data$aca_ever == 0])
-
-  run_ols_by_year <- function(df) {
-    df %>%
-      nest(data = -year) %>%
-      mutate(mod = map(data, ~lm(dY ~ aca_ever, data = .x)),
-             tidy_mod = map(mod, broom::tidy)) %>%
-      mutate(year = as.numeric(year)) %>%
-      select(year, tidy_mod) %>%
-      unnest(tidy_mod)
-  }
-
-  run_twfe <- function(df) {
-    feols(Y ~ i(year, aca_ever, ref = "2013") | state + year, data = df) %>%
-      broom::tidy() %>%
-      mutate(year = as.numeric(stringr::str_extract(term, "\\d{4}")))
-  }
-
-  results <- list()
-
-    # Treated states
-    tx <- map(treat_states, function(st) {
-      dat <- data %>% filter(state %in% c(st, control_states))
-
-      if (method == "ols") {
-        run_ols_by_year(dat) %>%
-          mutate(state = st,
-                 aca = 1) %>%
-          filter(term == "aca_ever")
-      } else {
-        run_twfe(dat) %>%
-          mutate(state = st,
-                 aca = 1) %>%
-          mutate(year  = as.numeric(stringr::str_extract(term, "\\d{4}")))
-      }
-    })
-
-    # Control states
-    ct <- map(control_states, function(st) {
-      dat <- data %>% filter(state %in% c(st, treat_states))
-
-      if (method == "ols") {
-        dat <- mutate(dat, aca_ever = if_else(state == st, 0, 1))
-        run_ols_by_year(dat) %>% mutate(state = st, aca = 0) %>% filter(term == "aca_ever")
-      } else {
-        run_twfe(dat) %>%
-          mutate(state = st, aca = 0) %>%
-          mutate(year  = as.numeric(stringr::str_extract(term, "\\d{4}")))
-      }
-    })
-
-  bind_rows(tx, ct) %>%
-    left_join(data %>%
-                select(state, year, aca = aca_ever, matches("rural"), cme_ever, mp_ever, mp),
-              by = c("state", "year", "aca")) %>%
-    select(-std.error, -statistic, -p.value)
+#' Data subsets by mandatory-PDMP pattern
+generate_data_list <- function(analysis_data) {
+  list(
+    full = analysis_data,
+    mp00 = filter(analysis_data, mp11 == 0 & mp01 == 0),
+    mp01 = filter(analysis_data, mp11 == 0 & mp01 == 1),
+    mp11 = filter(analysis_data, mp11 == 1 & mp01 == 0)
+  )
 }
 
-# =====================================
-# 5. Bounds calculation with separate M
-# =====================================
-
-#' Calculate Bounds for Treatment Effect Estimates
+#' The four specifications of the paper
 #'
-#' Calculates bounds for individual treatment effect estimates using sensitivity
-#' analysis methods. Supports different methods for calculating cdelta (maximum
-#' pre-treatment variation) and allows separate sensitivity parameters (M) for
-#' treated and control groups.
-#'
-#' @param model_df A data frame containing model estimates with columns:
-#'   state, year, dataset, estimate, and aca (treatment indicator).
-#' @param method Character string specifying estimation method: "ols" or "twfe"
-#'   (default: "ols"). Affects bias correction calculation.
-#' @param cdelta_method Character string specifying how to calculate cdelta:
-#'   "max_abs" for maximum absolute pre-treatment estimate, or "max_diff" for
-#'   maximum absolute difference between consecutive pre-treatment estimates
-#'   (default: "max_abs").
-#' @param M_treat Numeric vector of sensitivity parameters for treated group
-#'   (default: 2). Multiple values create multiple bound calculations.
-#' @param M_control Numeric vector of sensitivity parameters for control group
-#'   (default: 2). Must have same length as M_treat.
-#'
-#' @return A tibble containing bound calculations with columns: state, year,
-#'   dataset, estimate, cdelta, M, lb (lower bound), ub (upper bound), and
-#'   optionally bias_final (for OLS with max_diff method).
-calculate_bounds <- function(model_df,
-                             method = c("ols", "twfe"),
-                             cdelta_method = c("max_abs", "max_diff"),
-                             M_treat = 2, M_control = 2) {
-
-  cdelta_method <- match.arg(cdelta_method)
-  method <- match.arg(method)
-
-  # Create post column first before checking
-  model_df <- model_df %>%
-    mutate(post = if_else(year == 2014, 1, 0))
-
-  # Check number of pre-treatment periods
-  num_pretx <- length(unique(model_df$year[model_df$post == 0]))
-
-  if (num_pretx == 1 & cdelta_method == "max_diff") {
-    warning("Not enough pre-treatment data for max_diff; switching cdelta_method to max_abs")
-    cdelta_method = "max_abs"
-  }
-
-  model_df <- model_df %>%
-    group_by(state, dataset) %>%
-    mutate(
-      cdelta = if (cdelta_method == "max_abs") {
-        max(abs(estimate[post == 0]), na.rm = TRUE)
-      } else {
-        max(abs(estimate[post == 0] - lag(estimate[post == 0])), na.rm = TRUE)
-      }
-    )
-  res = list()
-  if (method == "ols" & cdelta_method == "max_diff") {
-    for (i in seq_along(M_treat)) {
-      res[[i]] <- model_df %>%
-        mutate(
-          bias_final = estimate[year == max(year[post == 0])]
-        ) %>%
-        ungroup() %>%
-        filter(year == 2014) %>%
-        mutate(M = if_else(aca == 1, M_control[i], M_treat[i])) %>%
-        mutate(lb = estimate - bias_final - M * cdelta,
-               ub = estimate - bias_final + M * cdelta)
-    }
-  } else {
-    for (i in seq_along(M_treat)) {
-      res[[i]] <- model_df %>%
-        ungroup() %>%
-        filter(year == 2014) %>%
-        mutate(M = if_else(aca == 1, M_control[i], M_treat[i])) %>%
-        mutate(lb = estimate - M * cdelta,
-               ub = estimate + M * cdelta)
-    }
-  }
-  res %>%
-    exec(rbind, !!!.)
+#' estimator: "fd" (first differences; the earlier "ols") or "twfe";
+#' norm: "max" (largest absolute pre-treatment error; the earlier "max_abs") or
+#' "max_diff" (Rambachan-Roth-type, largest pre-treatment change).
+bound_specs <- function() {
+  tibble::tribble(
+    ~spec,        ~estimator, ~norm,
+    "fd_max",      "fd",       "max",
+    "fd_max_diff", "fd",       "max_diff",
+    "twfe_max",    "twfe",     "max",
+    "twfe_max_diff", "twfe",   "max_diff"
+  )
 }
 
-# ===================================
-# 6. Bound plotting
-# ===================================
+#' Run every specification on every data subset
+#'
+#' @param data_list Named list of data frames (see [generate_data_list()]).
+#' @param weights `NULL` or the name of a weight column (e.g. "population").
+#' @param z Sensitivity parameters (same for treated and control states).
+#'
+#' @return A named list (names `"<spec>.<dataset>"`) of `itebounds` objects.
+run_all_bounds <- function(data_list, weights = NULL, z = c(1, 1.5, 2),
+                           pre_period_end = 2013) {
+  specs <- bound_specs()
+  grid <- tidyr::expand_grid(spec = seq_len(nrow(specs)), dataset = names(data_list))
+  res <- pmap(grid, function(spec, dataset) {
+    did_bounds(data_list[[dataset]],
+               unit = "state", time = "year", outcome = "Y", treatment = "aca_ever",
+               pre_period_end = pre_period_end,
+               estimator = specs$estimator[spec], norm = specs$norm[spec],
+               z_treated = z, z_control = z, weights = weights)
+  })
+  names(res) <- paste(specs$spec[grid$spec], grid$dataset, sep = ".")
+  res
+}
 
-#' Create Bound Plot
-#'
-#' Creates a horizontal bar plot showing treatment effect bounds for each state,
-#' faceted by a categorical variable. Points are colored by sensitivity parameter
-#' (M) and lines are colored by sign of the bounds (positive, negative, or unclear).
-#'
-#' @param data A data frame containing bound calculations with columns:
-#'   state, M, lb, ub, and the facet variable.
-#' @param facet_var Character string specifying the name of the variable to
-#'   use for faceting the plot.
-#' @param cat_labels Named character vector providing labels for the facet
-#'   variable categories (e.g., c("1" = "Expansion", "0" = "Non-expansion")).
-#'
-#' @return A ggplot object showing state-specific bounds with faceting.
-bound_plot <- function(data, facet_var, cat_labels) {
-  facet_formula <- reformulate(facet_var)
-  mapping <- setNames(list(cat_labels), facet_var)
+#' Long data frame of bounds, one row per state and Z, for plotting
+bounds_to_df <- function(res) {
+  as.data.frame(res) %>%
+    transmute(state = unit, aca = if_else(group == "treated", 1, 0),
+              M = z, estimate, lb = lower, ub = upper, sign)
+}
 
-  data %>%
-    group_by(state, !!sym(facet_var)) %>%
+#' Bound plot: dots at each Z, line coloured by the sign of the largest-Z bounds
+#'
+#' @param res An `itebounds` object (one specification, one dataset).
+#' @param cat_labels Labels of the facets, e.g. c("1" = "Expansion", "0" = "Non-expansion").
+bound_plot <- function(res, cat_labels = c("1" = "Expansion", "0" = "Non-expansion")) {
+  bounds_to_df(res) %>%
+    group_by(state, aca) %>%
     mutate(Sign = case_when(
-      ub[M==2] < 0 ~ "Negative",
-      lb[M==2] > 0 ~ "Positive",
-      TRUE   ~ "Unclear"
+      ub[M == max(M)] < 0 ~ "Negative",
+      lb[M == max(M)] > 0 ~ "Positive",
+      TRUE ~ "Unclear"
     )) %>%
     ungroup() %>%
-    arrange(!!sym(facet_var), -M, -ub) %>%
+    arrange(aca, -M, -ub) %>%
     mutate(Z = factor(M)) %>%
     tidyr::pivot_longer(lb:ub) %>%
     ggplot(aes(x = state, y = value, group = state)) +
@@ -372,147 +214,59 @@ bound_plot <- function(data, facet_var, cat_labels) {
     scale_color_manual(values = c("1" = "lightblue", "1.5" = "blue", "2" = "darkblue")) +
     ggnewscale::new_scale_color() +
     geom_line(aes(color = Sign), linewidth = 1.1) +
-    scale_color_manual(values = c(
-      "Negative" = "firebrick",
-      "Positive" = "forestgreen",
-      "Unclear" = "grey50"
-    )) +
+    scale_color_manual(values = c(Negative = "firebrick", Positive = "forestgreen",
+                                  Unclear = "grey50")) +
     theme_minimal() +
     coord_flip() +
     geom_hline(yintercept = 0) +
     xlab("") +
     ylab("State specific bounds") +
-    facet_wrap(facet_var, scales = "free",
-               labeller = do.call(labeller, mapping))
+    facet_wrap("aca", scales = "free", labeller = labeller(aca = cat_labels))
 }
 
-#' Calculate All Bounds Across Multiple Specifications
-#'
-#' Calculates bounds for all combinations of estimation methods (OLS, TWFE)
-#' and cdelta calculation methods (max_abs, max_diff) across multiple data
-#' subsets. This is a convenience function that runs the full bounds analysis
-#' pipeline.
-#'
-#' @param data_list A named list of data frames, each containing analysis data
-#'   for different subsets (e.g., full data, mp00, mp01, mp11 subsets).
-#'
-#' @return A named list containing four tibbles:
-#'   \item{ols_bounds_diff}{OLS estimates with max_diff cdelta method}
-#'   \item{ols_bounds_abs}{OLS estimates with max_abs cdelta method}
-#'   \item{twfe_bounds_diff}{TWFE estimates with max_diff cdelta method}
-#'   \item{twfe_bounds_abs}{TWFE estimates with max_abs cdelta method}
-calculate_all_bounds <- function(data_list,
-                                 M_treat = c(1, 1.5, 2),
-                                 M_control = c(1, 1.5, 2)) {
-  # OLS Estimates across specs
-  data_names = names(data_list)
-
-  ols_est <- map(data_list,
-                 ~state_estimates(data = .x, method = "ols")) %>%
-    map2(data_names, ~mutate(.x, dataset = .y)) %>%
-    exec(rbind, !!!.)
-
-  # TWFE Estimates across specs
-  twfe_est <- map(data_list,
-                  ~state_estimates(data = .x, method = "twfe")) %>%
-    map2(data_names, ~mutate(.x, dataset = .y)) %>%
-    exec(rbind, !!!.)
-
-  # Bounds with different M for treated vs control
-  ols_bounds_diff <- calculate_bounds(
-    ols_est,
-    method = "ols",
-    cdelta_method = "max_diff",
-    M_treat = M_treat,
-    M_control = M_control
-  )
-
-  ols_bounds_abs <- calculate_bounds(
-    ols_est,
-    cdelta_method = "max_abs",
-    M_treat = M_treat,
-    M_control = M_control
-  )
-
-  twfe_bounds_abs <- calculate_bounds(
-    twfe_est,
-    method = "twfe",
-    cdelta_method = "max_abs",
-    M_treat = M_treat,
-    M_control = M_control
-  )
-
-  twfe_bounds_diff <- calculate_bounds(
-    twfe_est,
-    method = "twfe",
-    cdelta_method = "max_diff",
-    M_treat = M_treat,
-    M_control = M_control
-  )
-
-  list(
-    ols_bounds_diff = ols_bounds_diff,
-    ols_bounds_abs = ols_bounds_abs,
-    twfe_bounds_diff = twfe_bounds_diff,
-    twfe_bounds_abs = twfe_bounds_abs
-  )
+#' Single-panel bound plot (largest Z only), states ordered by sign and lower bound
+bound_plot_ahsr <- function(res) {
+  bounds_to_df(res) %>%
+    filter(M == max(M)) %>%
+    mutate(Sign = case_when(ub < 0 ~ "Negative", lb > 0 ~ "Positive", TRUE ~ "Unclear"),
+           Sign = factor(Sign, levels = c("Unclear", "Positive", "Negative"))) %>%
+    group_by(Sign) %>%
+    arrange(-lb) %>%
+    mutate(state = factor(state, levels = state)) %>%
+    ungroup() %>%
+    tidyr::pivot_longer(lb:ub) %>%
+    ggplot(aes(x = state, y = value, group = state)) +
+    geom_point() +
+    geom_line(aes(color = Sign), linewidth = 1.1) +
+    scale_color_manual(values = c(Negative = "firebrick", Positive = "forestgreen",
+                                  Unclear = "grey50")) +
+    theme_minimal() +
+    coord_flip() +
+    geom_hline(yintercept = 0) +
+    xlab("") +
+    ylab("State specific bounds")
 }
 
-#' Generate Data List for Bounds Analysis
+#' Count, for each state, in how many specifications the bounds are sign-conclusive
 #'
-#' Creates a list of data subsets filtered by mandatory PDMP (MP) status
-#' patterns. Used to analyze treatment effects under different MP regimes.
-#'
-#' @param analysis_data A data frame containing analysis data with columns:
-#'   mp11 (MP in both 2013 and 2014) and mp01 (MP only in 2014).
-#'
-#' @return A named list containing four data frames:
-#'   \item{full}{Complete analysis data}
-#'   \item{mp00}{States with no MP in either year}
-#'   \item{mp01}{States with MP only in 2014}
-#'   \item{mp11}{States with MP in both 2013 and 2014}
-generate_data_list <- function(analysis_data) {
-  list(
-    analysis_data,
-    filter(analysis_data, mp11 == 0 & mp01 == 0),
-    filter(analysis_data, mp11 == 0 & mp01 == 1),
-    filter(analysis_data, mp11 == 1 & mp01 == 0)
-  ) %>%
-    set_names(c("full", "mp00", "mp01", "mp11"))
-}
-
-#' Aggregate Statistics Across Bound Specifications
-#'
-#' Aggregates bound statistics across different estimation methods and bound
-#' calculation methods. Counts how many specifications show positive or negative
-#' effects for each state.
-#'
-#' @param bound_list A named list containing bound calculation results, typically
-#'   output from calculate_all_bounds(). Should contain elements: ols_bounds_diff,
-#'   ols_bounds_abs, twfe_bounds_diff, twfe_bounds_abs.
-#' @param latex Logical indicating whether to format output as LaTeX table
-#'   (default: TRUE).
-#'
-#' @return A tibble or kable object summarizing, for each state, the number of
-#'   specifications showing positive effects and the number showing negative
-#'   effects (using M=2 bounds).
-aggregate_statistics <- function(bound_list, m_value = 2, latex = TRUE) {
-  res = map2(bound_list,
-             c("fd", "twfe", "fe", "twfe"), ~mutate(.x, estimation_method = .y)) %>%
-    map2(c("abs", "abs", "fd", "fd"), ~mutate(.x, bound_method = .y)) %>%
-    map(~select(.x, -matches("bias_final"))) %>%
-    exec(rbind, !!!.) %>%
-    mutate(comparison_group = if_else(grepl("full", dataset), "full", "stratified")) %>%
-    filter(year == 2014) %>%
-    group_by(estimation_method, bound_method, comparison_group, state) %>%
-    filter(M == m_value) %>%
-    mutate(negative = if_else(ub < 0, 1, 0),
-           positive = if_else(lb > 0, 1, 0)) %>%
-    group_by(State = state) %>%
-    summarize(Negative = sum(negative),
-              Positive = sum(positive)) %>%
+#' Uses the bounds at the largest sensitivity parameter (Z = 2 by default) for
+#' every specification and data subset in `bound_list`.
+aggregate_statistics <- function(bound_list, latex = TRUE) {
+  res <- sign_counts(bound_list) %>%
+    transmute(State = unit, Negative = negative, Positive = positive) %>%
     arrange(-Negative, -Positive) %>%
     filter(Positive > 0 | Negative > 0)
-  if (latex) res = kableExtra::kable(res, format = "latex", booktabs = TRUE)
+  if (latex) res <- kableExtra::kable(res, format = "latex", booktabs = TRUE)
   res
 }
+
+# Larger text for presentation-ready figures
+paper_theme <- theme(
+  plot.title    = element_text(size = 18, face = "bold"),
+  plot.subtitle = element_text(size = 14),
+  axis.title    = element_text(size = 16),
+  axis.text     = element_text(size = 14),
+  legend.title  = element_text(size = 15),
+  legend.text   = element_text(size = 14),
+  strip.text    = element_text(size = 15, face = "bold")
+)
